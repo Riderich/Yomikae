@@ -293,7 +293,9 @@ class _ReadPageState extends State<ReadPage>
 
           final String title = !p.running
               ? 'translationProgressDone'.trParams({'done': '${p.done - p.failed}'})
-              : p.total > 1
+              : logic.isFollowTranslationRunning
+                  ? 'translationProgressFollow'.trParams({'page': '${(p.currentPage ?? 0) + 1}'})
+                  : p.total > 1
                   ? 'translationProgressRange'.trParams({'done': '${p.done}', 'total': '${p.total}'})
                   : 'translationProgressPage'.trParams({'page': '${(p.currentPage ?? 0) + 1}'});
           final double? perPage = p.secondsPerPage;
@@ -328,15 +330,15 @@ class _ReadPageState extends State<ReadPage>
                             const Icon(Icons.translate, size: 16, color: Colors.white),
                             const SizedBox(width: 8),
                             Expanded(child: Text(title, style: textStyle)),
-                            if (logic.isTranslationRangeRunning)
+                            if (logic.isAutoTranslationRunning)
                               TextButton(
                                 style: TextButton.styleFrom(
                                   foregroundColor: Colors.white,
                                   visualDensity: VisualDensity.compact,
                                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                                 ),
-                                onPressed: logic.stopTranslationRange,
-                                child: Text('stopTranslationRange'.tr),
+                                onPressed: logic.stopAutoTranslation,
+                                child: Text('stopAutoTranslation'.tr),
                               )
                             else
                               const SizedBox(height: 32),
@@ -404,7 +406,7 @@ class _ReadPageState extends State<ReadPage>
                   final ImageTranslationEntry entry =
                       logic.currentTranslationEntry;
                   if (entry.status == ImageTranslationStatus.translating &&
-                      !logic.isTranslationRangeRunning) {
+                      !logic.isAutoTranslationRunning) {
                     return const SizedBox(
                       width: 56,
                       height: 56,
@@ -420,18 +422,23 @@ class _ReadPageState extends State<ReadPage>
                     tooltip: 'imageTranslation'.tr,
                     icon: Icon(
                       Icons.translate,
-                      color: entry.status == ImageTranslationStatus.success &&
-                              state.showTranslatedImages
+                      color: logic.isFollowTranslationRunning ||
+                              (entry.status == ImageTranslationStatus.success &&
+                                  state.showTranslatedImages)
                           ? UIConfig.readPageActiveButtonColor(context)
                           : UIConfig.readPageButtonColor,
                     ),
                     onSelected: (value) {
                       if (value == 'translate') {
                         logic.translateCurrentPage();
+                      } else if (value == 'follow') {
+                        logic.startFollowTranslation();
+                      } else if (value == 'all') {
+                        logic.showTranslateAllDialog(context);
                       } else if (value == 'range') {
                         logic.showTranslationRangeDialog(context);
-                      } else if (value == 'stopRange') {
-                        logic.stopTranslationRange();
+                      } else if (value == 'stopAuto') {
+                        logic.stopAutoTranslation();
                       } else if (value == 'toggle') {
                         logic.toggleTranslatedImages();
                       } else if (value == 'settings') {
@@ -442,18 +449,32 @@ class _ReadPageState extends State<ReadPage>
                       PopupMenuItem(
                           value: 'translate',
                           child: Text('translateCurrentPage'.tr)),
-                      if (!logic.isTranslationRangeRunning)
+                      if (logic.isFollowTranslationRunning) ...[
+                        PopupMenuItem<String>(
+                            enabled: false,
+                            child: Text('followTranslationRunning'.trParams(
+                                {'done': '${logic.followTranslationDone}'}))),
                         PopupMenuItem(
-                            value: 'range',
-                            child: Text('translatePageRange'.tr))
-                      else ...[
+                            value: 'stopAuto',
+                            child: Text('stopFollowTranslation'.tr)),
+                      ] else if (logic.isTranslationRangeRunning) ...[
                         PopupMenuItem<String>(
                             enabled: false,
                             child: Text(
                                 '${'translatingPageRange'.tr} ${logic.translationRangeProgress}')),
                         PopupMenuItem(
-                            value: 'stopRange',
+                            value: 'stopAuto',
                             child: Text('stopTranslationRange'.tr)),
+                      ] else ...[
+                        PopupMenuItem(
+                            value: 'follow',
+                            child: Text('followTranslation'.tr)),
+                        PopupMenuItem(
+                            value: 'all',
+                            child: Text('translateAllPages'.tr)),
+                        PopupMenuItem(
+                            value: 'range',
+                            child: Text('translatePageRange'.tr)),
                       ],
                       if (entry.status == ImageTranslationStatus.success)
                         PopupMenuItem(

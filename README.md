@@ -1,4 +1,4 @@
-# Yomikae 译读
+# EhTranslator 译读
 
 > 为中文读者做的 E-Hentai / ExHentai 阅读器：找本子、追作者和汉化组，日文漫画在手机上直接翻译成中文读。
 
@@ -7,7 +7,7 @@
 
 [下载](https://github.com/Riderich/Yomikae/releases/latest) · [报告问题](https://github.com/Riderich/Yomikae/issues/new/choose) · [更新记录](https://github.com/Riderich/Yomikae/releases)
 
-Yomikae（読み替え，“换一种方式来读”）由 [JHenTai](https://github.com/jiangtian616/JHenTai) 衍生而来，是独立维护的社区项目，**不是 JHenTai 官方版本**，也未获得原作者背书。本项目特有的问题请在本仓库反馈，不要提交给 JHenTai。
+EhTranslator（译读）是一款带漫画翻译的 E-Hentai / ExHentai 阅读器，由 [JHenTai](https://github.com/jiangtian616/JHenTai) 衍生而来，是独立维护的社区项目，**不是 JHenTai 官方版本**，也未获得原作者背书。本项目特有的问题请在本仓库反馈，不要提交给 JHenTai。
 
 ## 主要功能
 
@@ -45,7 +45,7 @@ Yomikae（読み替え，“换一种方式来读”）由 [JHenTai](https://git
 | 安卓（老旧 32 位设备） | `app-armeabi-v7a-release.apk` | |
 | Windows x64 | 压缩包 | 解压后运行，翻译需先在设置里初始化环境 |
 
-Yomikae 与 JHenTai、旧的“JHenTai 翻译版”是不同的应用，可以同时安装，设置不会自动迁移。
+EhTranslator 与 JHenTai、旧的“JHenTai 翻译版”是不同的应用，可以同时安装，设置不会自动迁移。
 
 ## 安卓翻译怎么用
 

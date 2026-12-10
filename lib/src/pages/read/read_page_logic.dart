@@ -39,6 +39,7 @@ import '../../model/read_page_info.dart';
 import '../../network/eh_request.dart';
 import '../../routes/routes.dart';
 import '../../service/log.dart';
+import '../../service/gallery_download/gallery_download_service.dart';
 import '../../service/gallery_download/gallery_images_retainer.dart';
 import '../../service/read_progress_service.dart';
 import '../../setting/preference_setting.dart';
@@ -73,11 +74,32 @@ class ReadPageLogic extends GetxController
   ReadPageState state = ReadPageState();
 
   bool _isTranslationRangeRunning = false;
-  bool _stopTranslationRangeRequested = false;
+  /// Cancels the running range translation, including the wait for a page's
+  /// image or translation, so stopping takes effect at once.
+  _TranslationCancelSignal? _translationRangeCancel;
   int _translationRangeCompleted = 0;
   int _translationRangeTotal = 0;
 
   bool get isTranslationRangeRunning => _isTranslationRangeRunning;
+
+  /// Translate-as-you-read: keeps the page being read and the few after it
+  /// translated, following the reading position until stopped or the reader
+  /// is closed.
+  bool _isFollowTranslationRunning = false;
+  _TranslationCancelSignal? _followTranslationCancel;
+  Completer<void>? _followTranslationWake;
+  final Set<int> _followTranslationFailedPages = {};
+  int _followTranslationDone = 0;
+
+  /// Pages after the one being read that translate-as-you-read prepares.
+  static const int followTranslationPagesAhead = 4;
+
+  bool get isFollowTranslationRunning => _isFollowTranslationRunning;
+
+  int get followTranslationDone => _followTranslationDone;
+
+  /// A range (or all pages) or translate-as-you-read is running.
+  bool get isAutoTranslationRunning => _isTranslationRangeRunning || _isFollowTranslationRunning;
 
   final String translationProgressId = 'translationProgressId';
   final TranslationProgress translationProgress = TranslationProgress();
@@ -295,7 +317,8 @@ class ReadPageLogic extends GetxController
 
   @override
   void onClose() {
-    _stopTranslationRangeRequested = true;
+    _translationRangeCancel?.cancel();
+    _followTranslationCancel?.cancel();
     _translationTicker?.cancel();
     super.onClose();
 
@@ -392,6 +415,13 @@ class ReadPageLogic extends GetxController
       state.parseImageHrefsStates[index] = LoadingState.error;
       update(['$parseImageHrefsStateId::$index']);
       return;
+    } catch (e, stack) {
+      /// Anything else would leave the page spinning on "loading" for good.
+      log.error('Parse image hrefs failed, index: $index', e, stack);
+      state.parseImageHrefErrorMsg = 'parsePageFailed'.tr;
+      state.parseImageHrefsStates[index] = LoadingState.error;
+      updateSafely(['$parseImageHrefsStateId::$index']);
+      return;
     }
 
     state.parseImageHrefsStates[index] = LoadingState.idle;
@@ -458,6 +488,13 @@ class ReadPageLogic extends GetxController
     } on EHSiteException catch (e) {
       state.parseImageUrlStates[index] = LoadingState.error;
       state.parseImageUrlErrorMsg[index] = e.message.tr;
+      updateSafely(['$parseImageUrlStateId::$index']);
+      return;
+    } catch (e, stack) {
+      /// Anything else would leave the page spinning on "loading" for good.
+      log.error('Parse gallery image failed, index: $index', e, stack);
+      state.parseImageUrlStates[index] = LoadingState.error;
+      state.parseImageUrlErrorMsg[index] = 'parseURLFailed'.tr;
       updateSafely(['$parseImageUrlStateId::$index']);
       return;
     }
@@ -890,6 +927,7 @@ class ReadPageLogic extends GetxController
   void recordReadProgress(int index) {
     state.readPageInfo.currentImageIndex = index;
     update([sliderId, pageNoId, thumbnailNoId, topMenuId]);
+    _wakeFollowTranslation();
   }
 
   ImageTranslationEntry get currentTranslationEntry {
@@ -915,15 +953,18 @@ class ReadPageLogic extends GetxController
   }
 
   /// [_translatePage] with its time and outcome recorded in the progress.
-  Future<ImageTranslationTiming?> _translateTracked(int index) async {
+  /// A cancelled page is left for the caller to take back from the progress.
+  Future<ImageTranslationTiming?> _translateTracked(int index, [_TranslationCancelSignal? cancel]) async {
     final DateTime start = DateTime.now();
     translationProgress.startPage(index, start);
     updateSafely([translationProgressId]);
     try {
-      final ImageTranslationTiming? timing = await _translatePage(index);
+      final ImageTranslationTiming? timing = await _translatePage(index, cancel);
       final DateTime now = DateTime.now();
       translationProgress.finishPage(seconds: now.difference(start).inMilliseconds / 1000, now: now);
       return timing;
+    } on _TranslationCancelled {
+      rethrow;
     } catch (_) {
       translationProgress.finishPage(ok: false, now: DateTime.now());
       rethrow;
@@ -942,11 +983,15 @@ class ReadPageLogic extends GetxController
         timing == null ? 'translationCompleted'.tr : '${'translationCompleted'.tr}\n${timing.summary()}',
         isShort: timing == null,
       );
+    } on _TranslationCancelled {
+      return;
     } catch (e) {
       toast('${'translationFailed'.tr}: $e', isShort: false);
     } finally {
-      updateSafely([topMenuId]);
-      layoutLogic.updateSafely([BaseLayoutLogic.pageId]);
+      if (!isClosed) {
+        updateSafely([topMenuId]);
+        layoutLogic.updateSafely([BaseLayoutLogic.pageId]);
+      }
     }
   }
 
@@ -1025,11 +1070,12 @@ class ReadPageLogic extends GetxController
   }
 
   Future<void> translatePageRange(int fromIndex, int toIndex) async {
-    if (_isTranslationRangeRunning) {
+    if (isAutoTranslationRunning) {
       return;
     }
+    final _TranslationCancelSignal cancel = _TranslationCancelSignal();
+    _translationRangeCancel = cancel;
     _isTranslationRangeRunning = true;
-    _stopTranslationRangeRequested = false;
     _translationRangeCompleted = 0;
     _translationRangeTotal = toIndex - fromIndex + 1;
     state.showTranslatedImages = true;
@@ -1040,7 +1086,7 @@ class ReadPageLogic extends GetxController
     final List<ImageTranslationTiming> timings = [];
     try {
       for (int index = fromIndex; index <= toIndex; index++) {
-        if (_stopTranslationRangeRequested) {
+        if (cancel.isCancelled) {
           break;
         }
         final ImageTranslationEntry entry =
@@ -1049,10 +1095,12 @@ class ReadPageLogic extends GetxController
           translationProgress.finishPage(now: DateTime.now());
         } else {
           try {
-            final ImageTranslationTiming? timing = await _translateTracked(index);
+            final ImageTranslationTiming? timing = await _translateTracked(index, cancel);
             if (timing != null) {
               timings.add(timing);
             }
+          } on _TranslationCancelled {
+            break;
           } catch (e, stack) {
             failed++;
             log.error(
@@ -1063,13 +1111,17 @@ class ReadPageLogic extends GetxController
         updateSafely([topMenuId]);
       }
     } finally {
-      final bool stopped = _stopTranslationRangeRequested;
+      final bool stopped = cancel.isCancelled;
       translationProgress.cancel(_translationRangeTotal - _translationRangeCompleted, DateTime.now());
       updateSafely([translationProgressId]);
       _isTranslationRangeRunning = false;
-      _stopTranslationRangeRequested = false;
-      updateSafely([topMenuId]);
-      layoutLogic.updateSafely([BaseLayoutLogic.pageId]);
+      if (identical(_translationRangeCancel, cancel)) {
+        _translationRangeCancel = null;
+      }
+      if (!isClosed) {
+        updateSafely([topMenuId]);
+        layoutLogic.updateSafely([BaseLayoutLogic.pageId]);
+      }
       final String resultKey =
           stopped ? 'translationRangeStopped' : 'translationRangeCompleted';
       final ImageTranslationTiming? averageTiming = ImageTranslationTiming.average(timings);
@@ -1086,37 +1138,151 @@ class ReadPageLogic extends GetxController
     }
   }
 
-  void stopTranslationRange() {
-    _stopTranslationRangeRequested = true;
-    updateSafely([topMenuId]);
+  /// Stops at once: the page under way is dropped from the range (if its
+  /// translation already reached the server or model it still finishes and
+  /// is cached in the background).
+  void stopAutoTranslation() {
+    _translationRangeCancel?.cancel();
+    _followTranslationCancel?.cancel();
+    updateSafely([topMenuId, translationProgressId]);
   }
 
-  Future<ImageTranslationTiming?> _translatePage(int index) async {
+  /// Asks before translating every page, since a long gallery takes a while.
+  Future<void> showTranslateAllDialog(BuildContext context) async {
+    final int pageCount = state.readPageInfo.pageCount;
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('translateAllPages'.tr),
+        content: Text('translateAllPagesHint'.trParams({'count': '$pageCount'})),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: Text('cancel'.tr)),
+          TextButton(onPressed: () => Navigator.of(dialogContext).pop(true), child: Text('OK'.tr)),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      translatePageRange(0, pageCount - 1);
+    }
+  }
+
+  void startFollowTranslation() {
+    if (isAutoTranslationRunning) {
+      return;
+    }
+    final _TranslationCancelSignal cancel = _TranslationCancelSignal();
+    _followTranslationCancel = cancel;
+    _isFollowTranslationRunning = true;
+    _followTranslationDone = 0;
+    _followTranslationFailedPages.clear();
+    state.showTranslatedImages = true;
+    updateSafely([topMenuId, translationProgressId]);
+    layoutLogic.updateSafely([BaseLayoutLogic.pageId]);
+    toast('followTranslationStarted'.trParams({'count': '$followTranslationPagesAhead'}));
+    unawaited(_runFollowTranslation(cancel));
+  }
+
+  void _wakeFollowTranslation() {
+    final Completer<void>? wake = _followTranslationWake;
+    if (wake != null && !wake.isCompleted) {
+      wake.complete();
+    }
+  }
+
+  /// The first page from the one being read up to [followTranslationPagesAhead]
+  /// after it that still needs translating, or null when they all are done.
+  int? _nextFollowTranslationPage() {
+    final int current = state.readPageInfo.currentImageIndex;
+    final int last = min(state.readPageInfo.pageCount - 1, current + followTranslationPagesAhead);
+    for (int index = current; index <= last; index++) {
+      if (_followTranslationFailedPages.contains(index)) {
+        continue;
+      }
+      final ImageTranslationStatus status = imageTranslationService.entry(state.readPageInfo, index).status;
+      if (status != ImageTranslationStatus.success && status != ImageTranslationStatus.translating) {
+        return index;
+      }
+    }
+    return null;
+  }
+
+  /// Translates pages in reading order just ahead of the reader, one at a
+  /// time; each page's image is loaded the way the reader loads it, so this
+  /// moves at the pace the images arrive. With nothing left near the reading
+  /// position it sleeps until the reader moves on.
+  Future<void> _runFollowTranslation(_TranslationCancelSignal cancel) async {
+    int failed = 0;
+    try {
+      while (!cancel.isCancelled && !isClosed) {
+        final int? index = _nextFollowTranslationPage();
+        if (index == null) {
+          final Completer<void> wake = _followTranslationWake = Completer<void>();
+          /// Also look again now and then, e.g. for a page translated or
+          /// cleared elsewhere.
+          await _untilCancelled(Future.any([wake.future, Future<void>.delayed(const Duration(seconds: 3))]), cancel);
+          continue;
+        }
+
+        _queueTranslations(1);
+        try {
+          await _translateTracked(index, cancel);
+          _followTranslationDone++;
+        } on _TranslationCancelled {
+          translationProgress.cancel(1, DateTime.now());
+          rethrow;
+        } catch (e, stack) {
+          failed++;
+          _followTranslationFailedPages.add(index);
+          log.error('Follow translation failed at page ${index + 1}', e, stack);
+        }
+        updateSafely([topMenuId]);
+      }
+    } on _TranslationCancelled {
+      // stopped or the reader was closed
+    } finally {
+      _isFollowTranslationRunning = false;
+      if (identical(_followTranslationCancel, cancel)) {
+        _followTranslationCancel = null;
+      }
+      _followTranslationWake = null;
+      if (!isClosed) {
+        updateSafely([topMenuId, translationProgressId]);
+        toast(
+          'followTranslationStopped'.trParams({'done': '$_followTranslationDone', 'failed': '$failed'}),
+          isShort: false,
+        );
+      }
+    }
+  }
+
+  /// How long a page may take to be parsed (online) or downloaded (local)
+  /// before the translation gives up on it.
+  static const Duration _translationImageWaitLimit = Duration(minutes: 3);
+
+  /// How long one download of an online page's image may take.
+  static const Duration _translationImageDownloadLimit = Duration(seconds: 90);
+
+  /// Times the reader is asked again for a page whose parse failed.
+  static const int _translationImageParseTries = 3;
+
+  Future<ImageTranslationTiming?> _translatePage(int index, [_TranslationCancelSignal? cancel]) async {
     final Stopwatch fetchStopwatch = Stopwatch()..start();
     void onStage(String stage) {
+      /// A page left running after a stop must not overwrite the next one's stage.
+      if (cancel?.isCancelled ?? false) {
+        return;
+      }
       translationProgress.stage = stage;
       updateSafely([translationProgressId]);
     }
 
     onStage('translationStageFetch');
-    GalleryImage? image = state.images[index];
-    if (image == null && state.readPageInfo.mode == ReadMode.online) {
-      if (state.thumbnails[index] == null) {
-        await parseImageHref(index);
-      }
-      if (state.thumbnails[index] != null) {
-        await parseImageUrl(index, false, null);
-      }
-      image = state.images[index];
-    }
-    if (image == null) {
-      throw StateError('translationImageNotReady'.tr);
-    }
+    final GalleryImage image = await _waitForTranslationImage(index, cancel);
 
-    final Uint8List? bytes;
+    final Uint8List bytes;
     final String fileName;
     if (state.readPageInfo.mode == ReadMode.online) {
-      bytes = await getNetworkImageData(image.url);
+      bytes = await _downloadTranslationImage(image.url, cancel);
       final String remoteName = path.basename(Uri.parse(image.url).path);
       fileName = remoteName.isEmpty ? 'page_$index.jpg' : remoteName;
     } else {
@@ -1129,18 +1295,104 @@ class ReadPageLogic extends GetxController
       bytes = await File(absolutePath).readAsBytes();
       fileName = path.basename(absolutePath);
     }
-    if (bytes == null || bytes.isEmpty) {
+    if (bytes.isEmpty) {
       throw StateError('Unable to read image bytes');
     }
     fetchStopwatch.stop();
-    return imageTranslationService.translate(
-      info: state.readPageInfo,
-      index: index,
-      imageBytes: bytes,
-      fileName: fileName,
-      fetchSourceDuration: fetchStopwatch.elapsed,
-      onStage: onStage,
+    return _untilCancelled(
+      imageTranslationService.translate(
+        info: state.readPageInfo,
+        index: index,
+        imageBytes: bytes,
+        fileName: fileName,
+        fetchSourceDuration: fetchStopwatch.elapsed,
+        onStage: onStage,
+      ),
+      cancel,
     );
+  }
+
+  /// Page [index]'s image, asked for through the reader's own loading steps
+  /// when it is not loaded yet. A page past the preload range is then parsed
+  /// the same way as when scrolled to, so the reader shows its real state
+  /// there instead of a parse the translation started behind its back, and a
+  /// page still loading is waited for rather than given up on.
+  Future<GalleryImage> _waitForTranslationImage(int index, _TranslationCancelSignal? cancel) async {
+    final DateTime deadline = DateTime.now().add(_translationImageWaitLimit);
+    int hrefTries = 0;
+    int urlTries = 0;
+    while (true) {
+      if (isClosed) {
+        throw _TranslationCancelled();
+      }
+      cancel?.check();
+
+      final GalleryImage? image = state.images[index];
+      if (state.readPageInfo.mode != ReadMode.online) {
+        /// Downloaded or archive galleries: wait for the page's file.
+        if (image != null && image.downloadStatus == DownloadStatus.downloaded) {
+          return image;
+        }
+      } else if (image != null) {
+        return image;
+      } else if (state.thumbnails[index] == null) {
+        final LoadingState hrefState = state.parseImageHrefsStates[index];
+        if (hrefState != LoadingState.loading) {
+          if (hrefState == LoadingState.error && hrefTries >= _translationImageParseTries) {
+            throw StateError(state.parseImageHrefErrorMsg ?? 'parsePageFailed'.tr);
+          }
+          hrefTries++;
+          beginToParseImageHref(index);
+        }
+      } else {
+        final LoadingState urlState = state.parseImageUrlStates[index];
+        if (urlState != LoadingState.loading) {
+          if (urlState == LoadingState.error && urlTries >= _translationImageParseTries) {
+            throw StateError(state.parseImageUrlErrorMsg[index] ?? 'parseURLFailed'.tr);
+          }
+
+          /// Asking again after a failure skips the cached image page, like a tap on the reader's retry.
+          beginToParseImageUrl(index, urlState == LoadingState.error);
+          urlTries++;
+        }
+      }
+
+      if (DateTime.now().isAfter(deadline)) {
+        throw TimeoutException('translationImageNotReady'.tr);
+      }
+      await _untilCancelled(Future<void>.delayed(const Duration(milliseconds: 300)), cancel);
+    }
+  }
+
+  /// The image at [url], from the reader's image cache when it has it. The
+  /// image library has no time limit of its own, so a stalled download is
+  /// abandoned (and tried once more) instead of holding the range forever.
+  Future<Uint8List> _downloadTranslationImage(String url, _TranslationCancelSignal? cancel) async {
+    Object? lastError;
+    for (int attempt = 0; attempt < 2; attempt++) {
+      try {
+        final Uint8List? bytes = await _untilCancelled(
+          getNetworkImageData(url).timeout(_translationImageDownloadLimit),
+          cancel,
+        );
+        if (bytes != null && bytes.isNotEmpty) {
+          return bytes;
+        }
+      } on _TranslationCancelled {
+        rethrow;
+      } catch (e) {
+        lastError = e;
+        log.warning('Download image for translation failed, attempt ${attempt + 1}: $url', e);
+      }
+      if (isClosed) {
+        throw _TranslationCancelled();
+      }
+    }
+    throw StateError('Unable to read image bytes${lastError == null ? '' : ': $lastError'}');
+  }
+
+  Future<T> _untilCancelled<T>(Future<T> future, _TranslationCancelSignal? cancel) {
+    return cancel == null ? future : cancel.guard(future);
   }
 
   void toggleTranslatedImages() {
@@ -1262,5 +1514,38 @@ class ReadPageLogic extends GetxController
           FadeTransition(opacity: animation, child: child),
       settings: settings,
     );
+  }
+}
+
+/// Thrown where a translation stops waiting because it was cancelled.
+class _TranslationCancelled implements Exception {}
+
+/// Stop request for a range translation, which also ends whatever it is
+/// waiting on at that moment.
+class _TranslationCancelSignal {
+  final Completer<void> _cancelled = Completer<void>();
+
+  bool get isCancelled => _cancelled.isCompleted;
+
+  void cancel() {
+    if (!_cancelled.isCompleted) {
+      _cancelled.complete();
+    }
+  }
+
+  void check() {
+    if (isCancelled) {
+      throw _TranslationCancelled();
+    }
+  }
+
+  /// [future]'s result, or [_TranslationCancelled] as soon as this is
+  /// cancelled; [future] itself keeps running and its outcome is dropped.
+  Future<T> guard<T>(Future<T> future) {
+    check();
+    return Future.any<T>([
+      future,
+      _cancelled.future.then<T>((_) => throw _TranslationCancelled()),
+    ]);
   }
 }

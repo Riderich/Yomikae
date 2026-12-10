@@ -92,7 +92,7 @@ body:
   - type: input
     id: version
     attributes:
-      label: Yomikae 版本号 / Yomikae version
+      label: EhTranslator 版本号 / EhTranslator version
       description: |
         您可以在`设置` - `关于`处找到版本号 
         You can get version code in `Settings` - `About`

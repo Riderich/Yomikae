@@ -1,11 +1,11 @@
-Yomikae
+EhTranslator
 Copyright 2025-2026 Riderich and contributors
 
 This product is a modified version of JHenTai
 (https://github.com/jiangtian616/JHenTai), copyright jiangtian616 and its
 contributors, licensed under the Apache License, Version 2.0.
 
-Modifications made in Yomikae include, among others:
+Modifications made in EhTranslator include, among others:
 - Rebranding (application name, package id, icons, links)
 - A new phone navigation (Discover / Find / Follow / Bookshelf), a tag
   browser, following of uploaders, artists, circles and tags with new-gallery
@@ -15,7 +15,7 @@ Modifications made in Yomikae include, among others:
 - Assorted fixes
 
 Files carried over from JHenTai keep their original copyright and license.
-"JHenTai" is the name of the original project; Yomikae is not affiliated with
+"JHenTai" is the name of the original project; EhTranslator is not affiliated with
 or endorsed by it.
 
 Third-party components used at runtime (downloaded on demand, not bundled):

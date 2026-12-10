@@ -1,7 +1,7 @@
 import 'package:jhentai/src/setting/eh_setting.dart';
 
 class EHConsts {
-  static const String appName = "Yomikae";
+  static const String appName = "EhTranslator";
 
   static String get EIndex => ehSetting.site.value == 'EH' ? EHIndex : EXIndex;
 

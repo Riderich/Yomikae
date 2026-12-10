@@ -44,7 +44,7 @@ class en_US {
       'imageTranslation': 'Image translation',
       'translationSettings': 'Translation settings',
       'translationServiceHint':
-          'Yomikae sends the current page to a local translation service. The service performs text detection, OCR, translation, inpainting, and typesetting, then returns a translated image.',
+          'EhTranslator sends the current page to a local translation service. The service performs text detection, OCR, translation, inpainting, and typesetting, then returns a translated image.',
       'translationRuntimeTitle': 'Local translation runtime',
       'initializeTranslationRuntime': 'Initialize translation runtime',
       'startTranslationRuntime': 'Start translation service',
@@ -114,6 +114,15 @@ class en_US {
       'stopTranslationRange': 'Stop range translation',
       'translationRangeCompleted': 'Range completed: @completed/@total processed, @failed failed',
       'translationRangeStopped': 'Stopped: @completed/@total processed, @failed failed',
+      'followTranslation': 'Translate as I read',
+      'followTranslationStarted': 'Translate as I read is on: the current page and the next @count are translated automatically',
+      'followTranslationRunning': 'Translating as you read (@done pages so far)',
+      'stopFollowTranslation': 'Stop translating as I read',
+      'followTranslationStopped': 'Translate as I read stopped: @done pages translated, @failed failed',
+      'translateAllPages': 'Translate all pages',
+      'translateAllPagesHint': 'All @count pages will be translated in order; pages already translated are skipped. You can stop at any time.',
+      'stopAutoTranslation': 'Stop',
+      'translationProgressFollow': 'Translate as I read · page @page',
       'showOriginalImage': 'Show original image',
       'showTranslatedImage': 'Show translated image',
       'translationImageNotReady': 'The current image is not ready yet',
@@ -304,7 +313,7 @@ class en_US {
       '429Hints':
           'Too many download requests! You\'d better decrease your archive download concurrency.',
       'getUnpackedImagesFailedMsg':
-          'Yomikae can\'t load images of this archive, please check your local file.',
+          'EhTranslator can\'t load images of this archive, please check your local file.',
       'getGalleryTorrentsFailed': 'Get torrents failed',
       'chooseArchive': 'Choose Archive',
       'tagSetExceedLimit':
@@ -337,7 +346,7 @@ class en_US {
       'voteCommentFailedHint': 'Try to pull-down to refresh details page first',
       'unknownUser': 'Unknown User',
       'atLeast3Characters': 'At least 3 characters',
-      'noJHenTaiHints': 'Please don\'t mention Yomikae, thanks',
+      'noJHenTaiHints': 'Please don\'t mention EhTranslator, thanks',
       'blockUser': 'Block user',
 
       /// EHImage
@@ -354,7 +363,7 @@ class en_US {
       'ehServerError':
           'An error occurred due to EH\'s server, please try again later',
       'unsupportedImagePageStyle':
-          "Yomikae doesn't support Multi-Page Viewer(MPV), please change to default style in e-hentai.org",
+          "EhTranslator doesn't support Multi-Page Viewer(MPV), please change to default style in e-hentai.org",
       'toNext': 'To next',
       'toPrev': 'To prev',
       'back': 'Back',
@@ -397,7 +406,7 @@ class en_US {
       'imDonorHint':
           'If you are a donor, you can turn this on to help you access galleries in EX site',
       'profileSetting': 'Profile Setting',
-      'chooseProfileHint': 'Choose profile used in Yomikae',
+      'chooseProfileHint': 'Choose profile used in EhTranslator',
       'siteSetting': 'Site Setting',
       'siteSettingHint': 'Edit site setting in e-hentai',
       'showCookie': 'Cookie',
@@ -580,7 +589,7 @@ class en_US {
           'Process original image cost more time, space and performance, are you sure to continue?',
       'verityAppLinks4Android12': 'Verity App Links(Android 12+)',
       'verityAppLinks4Android12Hint':
-          'For Android 12+, you need to manually add link to verified links in order to open Yomikae in 3-rd apps',
+          'For Android 12+, you need to manually add link to verified links in order to open EhTranslator in 3-rd apps',
       'noImageMode': 'No Image Mode',
       'exportData': 'Export Data',
       'exportDataHint': 'Export configs, block rules and history',
@@ -747,9 +756,9 @@ class en_US {
       'downloadHelpInfo':
           'If you can\'t download and find errors like table doesn\'t exist in logs, please uninstall current app and re-install.',
       'localGalleryHelpInfo':
-          'Load galleries which is not downloaded by Yomikae. Add config in Download Setting -> Extra Gallery Scan Path and then refresh.',
+          'Load galleries which is not downloaded by EhTranslator. Add config in Download Setting -> Extra Gallery Scan Path and then refresh.',
       'localGalleryHelpInfo4iOSAndMacOS':
-          'Load galleries which is not downloaded by Yomikae. Put your galleries in default download path and then refresh',
+          'Load galleries which is not downloaded by EhTranslator. Put your galleries in default download path and then refresh',
       'deleteLocalGalleryHint': 'Delete your local files',
       'priority': 'Priority',
       'highest': 'Highest',
@@ -960,8 +969,8 @@ class en_US {
       'parseFailed': 'Parse failed',
       'checkedIn': 'Already checked in today',
       'serverError': 'Archive bot internal error',
-      'useProxyServer': 'Use Yomikae Proxy Server',
-      'useProxyServerHint': 'Route requests through Yomikae server',
+      'useProxyServer': 'Use EhTranslator Proxy Server',
+      'useProxyServerHint': 'Route requests through EhTranslator server',
 
       /// password setting dialog
       'setPasswordHint': 'Please input your password',

@@ -37,7 +37,7 @@ class _SettingAboutPageState extends State<SettingAboutPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(centerTitle: true, title: const Text('Yomikae')),
+      appBar: AppBar(centerTitle: true, title: const Text('EhTranslator')),
       body: ListView(
         padding: const EdgeInsets.only(top: 16),
         children: [

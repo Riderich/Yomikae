@@ -1,8 +1,8 @@
 name: jhentai
-description: Yomikae, an E-Hentai/EXHentai reader with follow, taste and manga translation (derived from JHenTai)
+description: EhTranslator, an E-Hentai/EXHentai reader with follow, taste and manga translation (derived from JHenTai)
 
 publish_to: 'none'
-version: 8.2.6+337
+version: 8.2.7+338
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
