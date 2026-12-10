@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:jhentai/src/extension/widget_extension.dart';
+import 'package:jhentai/src/service/app_release_service.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
@@ -34,6 +35,19 @@ class _SettingAboutPageState extends State<SettingAboutPage> {
     super.initState();
   }
 
+  bool _checkingUpdate = false;
+
+  Future<void> _checkForUpdate() async {
+    setState(() => _checkingUpdate = true);
+    try {
+      await appReleaseService.checkForUpdate(manual: true);
+    } finally {
+      if (mounted) {
+        setState(() => _checkingUpdate = false);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -42,6 +56,12 @@ class _SettingAboutPageState extends State<SettingAboutPage> {
         padding: const EdgeInsets.only(top: 16),
         children: [
           ListTile(title: Text('version'.tr), subtitle: Text(version.isEmpty ? '1.0.0' : version + (buildNumber.isEmpty ? '' : '+$buildNumber'))),
+          ListTile(
+            title: Text('checkForUpdate'.tr),
+            subtitle: Text(appReleaseService.canInstallInApp ? 'checkForUpdateHintAndroid'.tr : 'checkForUpdateHint'.tr),
+            trailing: _checkingUpdate ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.system_update),
+            onTap: _checkingUpdate ? null : _checkForUpdate,
+          ),
           ListTile(title: Text('author'.tr), subtitle: SelectableText(author)),
           ListTile(
             title: const Text('Github'),
