@@ -1,314 +1,211 @@
 name: Build & Release
 
-# Trigger on push to master branch or with a tag
+# A pushed v* tag builds and publishes that release; "Run workflow" on the
+# Actions page only builds (the files are kept as run artifacts).
 on:
   push:
-    branches:
-      - 'master'
     tags:
       - v*
+  workflow_dispatch:
 
 # If previous workflow is still running, we push again, we will cancel the previous workflow
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref_name }}
   cancel-in-progress: true
 
+env:
+  FLUTTER_VERSION: 3.44.8
+  # Certificate every released APK has been signed with; an APK signed with
+  # anything else could not be installed over existing installs.
+  RELEASE_CERT_SHA256: 237c44b8f076956c3ab9b5456777fbb3e547904daeb795842905b935ddf167db
+
 jobs:
-  Build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: Android
-            os: ubuntu-latest
-            artifact_name: release-Android
-            artifact_path: build/app/outputs/apk/release/*.apk
-          - target: Windows
-            os: windows-2022
-            artifact_path: build/windows/*.zip
-            artifact_name: release-Windows
-          - target: Linux-x64-deb
-            os: ubuntu-22.04
-            artifact_name: release-Linux-x64-deb
-            artifact_path: |
-              build/linux/*.deb
-#          - target: Linux-x64-AppImage
-#            os: ubuntu-22.04
-#            artifact_name: release-Linux-x64-AppImage
-#            artifact_path: |
-#              build/linux/*.AppImage
-          - target: Linux-arm64-deb
-            os: ubuntu-22.04-arm
-            artifact_name: release-Linux-arm64-deb
-            artifact_path: |
-              build/linux/*.deb
-          - target: iOS
-            os: macos-latest
-            cache_pod_key: ios-pods
-            cache_pod_path: ios/Pods
-            cache_pod_restore_keys_hash_file: ios/Podfile.lock
-            artifact_name: release-iOS
-            artifact_path: build/**/*.ipa
-          - target: macOS
-            os: macos-latest
-            cache_pod_key: macos-pods
-            cache_pod_path: macos/Pods
-            cache_pod_restore_keys_hash_file: macos/Podfile.lock
-            artifact_name: release-macOS
-            artifact_path: /Users/runner/work/JHenTai/JHenTai/*.dmg
-    outputs:
-      version: ${{ steps.get_version.outputs.version }}
-      arch: ${{ steps.get_version.outputs.arch}}
-    runs-on: ${{ matrix.os }}
-    env:
-      FLUTTER_VERSION: 3.44.8
+  Android:
+    runs-on: ubuntu-latest
     steps:
-      # Checkout branch
       - name: Checkout
-        uses: actions/checkout@v3
-      # Add Android keystore
+        uses: actions/checkout@v4
+
+      # The keystore and its password come from the repository secrets
+      # ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD. Without them
+      # Flutter would sign with a throwaway debug key, so a release stops here.
       - name: Setup Android keystore
-        if: matrix.target == 'Android'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          echo "${{ secrets.ENCODED_KEYSTORE }}" | base64 -di > android/app/upload-keystore.jks
-          echo "${{ secrets.KEY_PROPERTIES }}" > android/key.properties
-      # Add JHenTai api serret
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD secrets are missing; refusing to release debug-signed APKs."
+              exit 1
+            fi
+            echo "::warning::No release keystore secrets; this build is debug-signed and only kept as an artifact."
+            exit 0
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          {
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyPassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=ehtranslator"
+            echo "storeFile=$RUNNER_TEMP/release.jks"
+          } > android/key.properties
+
+      # The JHenTai backend secret is optional: only overwrite the committed
+      # placeholder when the repository actually has it.
       - name: Setup JHenTai API Secret
+        env:
+          JH_API_SECRET_CONFIG: ${{ secrets.JH_API_SECRET_CONFIG }}
         run: |
-          echo "${{ secrets.JH_API_SECRET_CONFIG }}" > lib/src/config/jh_api_secret_config.dart
-      # Setup Flutter
+          if [ -n "$JH_API_SECRET_CONFIG" ]; then
+            printf '%s\n' "$JH_API_SECRET_CONFIG" > lib/src/config/jh_api_secret_config.dart
+          fi
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+          cache: gradle
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: 'master'
           cache: true
-      # Output Flutter Version
-      - name: Output Flutter Version
-        run: flutter --version
-      # Cache Pod
-      - name: Cache Pod
-        if: matrix.cache_pod_key != null
-        uses: actions/cache@v3
+
+      - name: Flutter Pub Get
+        run: flutter pub get
+
+      - name: Get app version
+        id: get_version
+        run: |
+          FULL=$(grep -m1 '^version:' pubspec.yaml | cut -d ' ' -f 2)
+          echo "version=${FULL%%+*}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Android
+        run: |
+          flutter build apk -t lib/src/main.dart --release --split-per-abi
+          mkdir -p dist
+          V=${{ steps.get_version.outputs.version }}
+          cd build/app/outputs/flutter-apk
+          cp app-arm64-v8a-release.apk   ../../../../dist/EhTranslator-$V-arm64-v8a.apk
+          cp app-armeabi-v7a-release.apk ../../../../dist/EhTranslator-$V-armeabi-v7a.apk
+          cp app-x86_64-release.apk      ../../../../dist/EhTranslator-$V-x86_64.apk
+
+      - name: Check signing certificate
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)apksigner
+          for apk in dist/*.apk; do
+            CERT=$("$APKSIGNER" verify --print-certs "$apk" | grep -m1 'certificate SHA-256 digest' | awk '{print $NF}')
+            if [ "$CERT" != "$RELEASE_CERT_SHA256" ]; then
+              echo "::error::$apk is signed with $CERT, expected $RELEASE_CERT_SHA256"
+              exit 1
+            fi
+          done
+          echo "All APKs are signed with the release certificate."
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
         with:
-          key: ${{ matrix.cache_pod_key }}
-          path: ${{ matrix.cache_pod_path }}
-          restore-keys: ${{ matrix.cache_key }}-${{ hashFiles(matrix.cache_pod_restore_keys_hash_file)}}
-      # Setup JDK
-      - name: Setup JDK 17 (Android)
-        if: matrix.target == 'Android'
-        uses: actions/setup-java@v3
+          name: release-Android
+          path: dist/*.apk
+          if-no-files-found: error
+
+  Windows:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup JHenTai API Secret
+        shell: bash
+        env:
+          JH_API_SECRET_CONFIG: ${{ secrets.JH_API_SECRET_CONFIG }}
+        run: |
+          if [ -n "$JH_API_SECRET_CONFIG" ]; then
+            printf '%s\n' "$JH_API_SECRET_CONFIG" > lib/src/config/jh_api_secret_config.dart
+          fi
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
         with:
-          distribution: 'zulu'
-          java-version: '17'
-          cache: gradle
-      # Flutter Pub Get
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: 'master'
+          cache: true
+
       - name: Flutter Pub Get
         run: |
           git config --global core.longpaths true
           flutter pub get
-      # Xcodebuild
-      - name: Build Xcode
-        if: matrix.os == 'macos-latest'
-        run: xcodebuild -resolvePackageDependencies -workspace ios/Runner.xcworkspace -scheme Runner -configuration Release
-      # Get app version
+
       - name: Get app version
         id: get_version
         shell: bash
         run: |
-          echo "version=$(head -n 5 pubspec.yaml | tail -n 1 | cut -d ' ' -f 2)" >> $GITHUB_OUTPUT
-          echo "arch=$(echo $RUNNER_ARCH | tr '[:upper:]' '[:lower:]')" >> $GITHUB_OUTPUT
-      # Build Android .apk
-      - name: Build Android
-        if: matrix.target == 'Android'
-        run: |
-          flutter build apk -t lib/src/main.dart --release --split-per-abi
-          cd build/app/outputs/apk/release
-          mv app-arm64-v8a-release.apk JHenTai-${{ steps.get_version.outputs.version }}-arm64-v8a.apk
-          mv app-armeabi-v7a-release.apk JHenTai-${{ steps.get_version.outputs.version }}-armeabi-v7a.apk
-          mv app-x86_64-release.apk JHenTai-${{ steps.get_version.outputs.version }}-x64.apk
-      # Build iOS .ipa
-      - name: Build iOS
-        if: matrix.target == 'ios'
-        run: |
-          flutter precache --ios
-          cd ios
-          pod update
-          cd ..
-          flutter build ios -t lib/src/main.dart --release --no-codesign
-          sh thin-payload.sh build/ios/iphoneos/*.app
-          cd build
-          mkdir -p Payload
-          mv ios/iphoneos/*.app Payload
-          zip -9 JHenTai_${{ steps.get_version.outputs.version }}.ipa -r Payload
-      # Build macOS .dmg
-      - name: Build macOS
-        if: matrix.target == 'macOS'
-        run: |
-          flutter precache --macos
-          cd macos
-          pod update
-          cd ..
-          sh dmg.sh
-      # Build Windows .zip
+          FULL=$(grep -m1 '^version:' pubspec.yaml | cut -d ' ' -f 2)
+          echo "version=${FULL%%+*}" >> "$GITHUB_OUTPUT"
+
       - name: Build Windows
-        if: matrix.target == 'Windows'
+        shell: pwsh
         run: |
           flutter build windows -t lib/src/main.dart --release
-          $DestDir = "build\windows\JHenTai_${{ steps.get_version.outputs.version }}"
-          $SrcDir = "build\windows\x64\runner\Release"
-          New-Item -Path $DestDir -ItemType Directory
-          Copy-Item $SrcDir\* -Recurse $DestDir
+          $Name = "EhTranslator-${{ steps.get_version.outputs.version }}-Windows"
+          $DestDir = "build\windows\$Name"
+          New-Item -Path $DestDir -ItemType Directory | Out-Null
+          Copy-Item build\windows\x64\runner\Release\* -Recurse $DestDir
           Copy-Item -Filter *.dll -Path windows\* -Destination $DestDir -Force
-          Compress-Archive $DestDir build\windows\JHenTai_${{ steps.get_version.outputs.version }}_Windows.zip
-      # Build Linux .deb
-      - name: Build Linux deb
-        if: matrix.target == 'Linux-x64-deb' || matrix.target == 'Linux-arm64-deb'
-        run: |
-          # Prepare build depends
-          sudo apt-get update -y
-          sudo apt-get install -y ninja-build libfuse2 webkit2gtk-4.1
-          
-          # Compile
-          flutter build linux --release -t lib/src/main.dart
+          New-Item -Path dist -ItemType Directory | Out-Null
+          Compress-Archive $DestDir "dist\$Name.zip"
 
-          # Build debian package
-          mkdir -p build/linux/JHenTai-${{ steps.get_version.outputs.version }}-Linux-${{ steps.get_version.outputs.arch }}
-          cd build/linux/JHenTai-${{ steps.get_version.outputs.version }}-Linux-${{ steps.get_version.outputs.arch }}
-          mkdir -p opt/jhentai
-          mkdir -p usr/share/applications
-          mkdir -p usr/share/icons/hicolor/512x512/apps
-          cp -r ../${{ steps.get_version.outputs.arch }}/release/bundle/* opt/jhentai
-          cp -r ../../../linux/assets/DEBIAN .
-          chmod 0755 DEBIAN/postinst
-          chmod 0755 DEBIAN/postrm
-
-          cp ../../../linux/assets/top.jtmonster.jhentai.desktop usr/share/applications
-          cp ../../../assets/icon/JHenTai_512.png usr/share/icons/hicolor/512x512/apps/top.jtmonster.jhentai.png
-
-          sed -i "/^Version: /s/Version: .*/Version: ${{ steps.get_version.outputs.version }}/" DEBIAN/control
-          if [ "${{ steps.get_version.outputs.arch }}" = "arm64" ]; then
-              sed -i "/^Architecture: /s/Architecture: .*/Architecture: arm64/" DEBIAN/control
-          fi
-
-          cd ..
-          dpkg-deb --build --root-owner-group JHenTai-${{ steps.get_version.outputs.version }}-Linux-${{ steps.get_version.outputs.arch }}
-      # Build Linux .AppImage
-      - name: Build Linux AppImage
-        if: matrix.target == 'Linux-x64-AppImage'
-        run: |
-          # Prepare build depends
-          sudo apt-get update -y
-          sudo apt-get install -y ninja-build libfuse2 webkit2gtk-4.1
-          
-          # Compile
-          flutter build linux --release -t lib/src/main.dart
-          
-          cd build/linux
-          
-          mkdir AppDir
-          cp -r x64/release/bundle/* AppDir
-          mkdir -p AppDir/usr/share/icons/hicolor/512x512/apps/
-          mkdir -p AppDir/usr/share/applications
-          cp ../../linux/assets/top.jtmonster.jhentai.desktop AppDir/usr/share/applications
-          cp ../../assets/icon/JHenTai_512.png AppDir/usr/share/icons/hicolor/512x512/apps/top.jtmonster.jhentai.png
-          
-          wget -O appimage-builder https://github.com/AppImageCrafters/appimage-builder/releases/download/v1.1.0/appimage-builder-1.1.0-x86_64.AppImage
-          chmod +x appimage-builder
-          ./appimage-builder --skip-tests --recipe ../../linux/assets/AppImageBuilder.yml
-          
-          mv JHenTai-latest-x86_64.AppImage JHenTai-${{ steps.get_version.outputs.version }}-Linux-x64.AppImage
-      # Upload Artifacts
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact_name }}
-          path: ${{ matrix.artifact_path }}
+          name: release-Windows
+          path: dist/*.zip
           if-no-files-found: error
+
+  # Publishes once the Android build is good; the Windows zip is attached when
+  # that build worked too, and left out (without holding up the APKs) when not.
   Publish:
-    if: startsWith(github.ref, 'refs/tags/')
-    name: Publish
-    needs: Build
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/') && needs.Android.result == 'success' }}
+    needs: [Android, Windows]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v3
-      - name: Make tmp dir
-        run: mkdir /tmp/artifacts
-      - name: Download all Artifacts
+        uses: actions/checkout@v4
+
+      - name: Download Artifacts
         uses: actions/download-artifact@v4
         with:
-          path: /tmp/artifacts
-      - name: List all Artifacts
-        run: ls -R /tmp/artifacts
-      # Upload release assets
-      - name: Upload to release
-        uses: ncipollo/release-action@v1
-        with:
-          tag: ${{ github.ref_name }}
-          allowUpdates: true
-          bodyFile: changelog/${{ github.ref_name }}.md
-          artifacts: /tmp/artifacts/release-Android/*.apk,/tmp/artifacts/release-iOS/*.ipa,/tmp/artifacts/release-macOS/*.dmg,/tmp/artifacts/release-Windows/*.zip,/tmp/artifacts/release-Linux-x64-deb/*.deb,/tmp/artifacts/release-Linux-arm64-deb/*.deb
-          artifactErrorsFailBuild: true
-          replacesArtifacts: true
+          path: dist
+          merge-multiple: true
 
-      # Get IPA file size
-      - name: Get IPA file size
-        id: get_ipa_size
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
         run: |
-          IPA_SIZE=$(stat -c %s /tmp/artifacts/release-iOS/*.ipa)
-          echo "ipa_size=$IPA_SIZE" >> $GITHUB_OUTPUT
-
-      # Get changelog content
-      - name: Get changelog content
-        id: get_changelog
-        run: |
-          # Read changelog and preserve newlines for JSON
-          CHANGELOG=$(cat changelog/${{ github.ref_name }}.md | jq -Rs .)
-          echo "changelog=$CHANGELOG" >> $GITHUB_OUTPUT
-
-      # Extract build version from tag
-      - name: Get build version
-        id: get_build_version
-        run: |
-          BUILD_VERSION=$(echo "${{ github.ref_name }}" | grep -oE '\+[0-9]+' | tr -d '+')
-          echo "build_version=$BUILD_VERSION" >> $GITHUB_OUTPUT
-
-      # Update AltSource.json
-      - name: Update AltSource.json
-        run: |
-          FULL_VERSION="${{ needs.Build.outputs.version }}"
-          # Remove build number part (content after +)
-          VERSION="${FULL_VERSION%%+*}"
-          DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          
-          # Get changelog as raw string (remove quotes added by jq -Rs)
-          CHANGELOG=${{ steps.get_changelog.outputs.changelog }}
-          
-          # Create new version entry
-          jq --arg version "$VERSION" \
-             --arg build "${{ steps.get_build_version.outputs.build_version }}" \
-             --arg date "$DATE" \
-             --arg desc "$CHANGELOG" \
-             --arg url "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/JHenTai_${FULL_VERSION}.ipa" \
-             --arg size "${{ steps.get_ipa_size.outputs.ipa_size }}" \
-             '.apps[0].versions[0] = {
-                "version": $version,
-                "buildVersion": $build,
-                "date": $date,
-                "localizedDescription": $desc,
-                "downloadURL": $url,
-                "size": ($size | tonumber)
-              }' altsource/AltSource.json > altsource/AltSource.json.tmp
-          mv altsource/AltSource.json.tmp altsource/AltSource.json
-
-      # Commit and push updated AltSource.json
-      - name: Commit changes
-        run: |
-          git config --local user.email "action@github.com"
-          git config --local user.name "GitHub Action"
-          git pull origin master
-          git add altsource/AltSource.json
-          git commit -m "Update AltSource.json for version ${{ needs.Build.outputs.version }}"
-          git push origin HEAD:master
-
+          ls -l dist
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # A release made by hand already has its files (and their
+            # checksums in the notes): only add the ones it is missing.
+            EXISTING=$(gh release view "$TAG" --json assets -q '.assets[].name')
+            for f in dist/*; do
+              if ! grep -qxF "$(basename "$f")" <<< "$EXISTING"; then
+                gh release upload "$TAG" "$f"
+              fi
+            done
+          else
+            (cd dist && sha256sum * > SHA256SUMS.txt)
+            NOTES="changelog/$TAG.md"
+            if [ -f "$NOTES" ]; then
+              NOTES_ARGS=(--notes-file "$NOTES")
+            else
+              NOTES_ARGS=(--generate-notes)
+            fi
+            gh release create "$TAG" dist/* --title "EhTranslator ${TAG#v}" --latest "${NOTES_ARGS[@]}"
+          fi
